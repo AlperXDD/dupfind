@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from .cache import DigestCache
 from .scan import ScanStats, find_duplicates, iter_files
 
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
@@ -43,6 +45,14 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     p.add_argument("-x", "--exclude", action="append", default=[], help="glob for names to skip (repeatable)")
     p.add_argument("-L", "--follow-links", action="store_true")
     p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=min(8, os.cpu_count() or 1),
+        help="files to hash in parallel (default: CPU count, max 8)",
+    )
+    p.add_argument("--cache", metavar="FILE", help="SQLite file to reuse digests between runs")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = p.parse_args(argv)
 
@@ -60,7 +70,19 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         follow_links=args.follow_links,
         stats=stats,
     )
-    groups = find_duplicates(files, stats)
+    if args.jobs < 1:
+        print("dupfind: --jobs must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        cache = DigestCache(args.cache) if args.cache else None
+    except Exception as exc:  # sqlite3.Error or OSError, with a readable message
+        print(f"dupfind: cannot open cache {args.cache}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        groups = find_duplicates(files, stats, jobs=args.jobs, cache=cache)
+    finally:
+        if cache:
+            cache.close()
     wasted = sum(g.wasted for g in groups)
 
     if args.json:
@@ -72,6 +94,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
                 "wasted_bytes": wasted,
                 "files_scanned": stats.files_seen,
                 "bytes_hashed": stats.bytes_hashed,
+                "cache_hits": cache.hits if cache else None,
             },
             out,
             indent=2,
@@ -85,7 +108,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
             print(file=out)
         print(
             f"{len(groups)} duplicate group(s), {human(wasted)} reclaimable; "
-            f"scanned {stats.files_seen} files, hashed {human(stats.bytes_hashed)}",
+            f"scanned {stats.files_seen} files, hashed {human(stats.bytes_hashed)}"
+            + (f", {cache.hits} cached" if cache else ""),
             file=out,
         )
     for path, reason in stats.skipped:
