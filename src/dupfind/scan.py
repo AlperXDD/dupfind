@@ -1,0 +1,127 @@
+"""Find duplicate files in three passes: size -> head hash -> full hash."""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import os
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Iterator
+
+CHUNK = 1 << 16
+HEAD_BYTES = 4096
+
+
+@dataclass
+class ScanStats:
+    files_seen: int = 0
+    bytes_hashed: int = 0
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class DuplicateGroup:
+    size: int
+    digest: str
+    paths: tuple[Path, ...]
+
+    @property
+    def wasted(self) -> int:
+        return self.size * (len(self.paths) - 1)
+
+
+def iter_files(
+    roots: Iterable[Path],
+    *,
+    min_size: int = 1,
+    exclude: Iterable[str] = (),
+    follow_links: bool = False,
+    stats: ScanStats | None = None,
+) -> Iterator[tuple[Path, int]]:
+    """Yield (path, size) for regular files, de-duplicating hard links / repeated roots."""
+    patterns = list(exclude)
+    seen_inodes: set[tuple[int, int]] = set()
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_links):
+            dirnames[:] = sorted(d for d in dirnames if not any(fnmatch.fnmatch(d, p) for p in patterns))
+            for name in sorted(filenames):
+                if any(fnmatch.fnmatch(name, p) for p in patterns):
+                    continue
+                path = Path(dirpath, name)
+                try:
+                    st = path.stat() if follow_links else path.lstat()
+                except OSError as exc:
+                    if stats:
+                        stats.skipped.append((path, exc.strerror or str(exc)))
+                    continue
+                if not path.is_file() or (path.is_symlink() and not follow_links):
+                    continue
+                key = (st.st_dev, st.st_ino)
+                if st.st_ino and key in seen_inodes:
+                    continue
+                seen_inodes.add(key)
+                if stats:
+                    stats.files_seen += 1
+                if st.st_size >= min_size:
+                    yield path, st.st_size
+
+
+def _hash(path: Path, limit: int | None, stats: ScanStats | None) -> str | None:
+    h = hashlib.blake2b(digest_size=20)
+    remaining = limit
+    try:
+        with open(path, "rb") as fh:
+            while remaining is None or remaining > 0:
+                chunk = fh.read(CHUNK if remaining is None else min(CHUNK, remaining))
+                if not chunk:
+                    break
+                h.update(chunk)
+                if stats:
+                    stats.bytes_hashed += len(chunk)
+                if remaining is not None:
+                    remaining -= len(chunk)
+    except OSError as exc:
+        if stats:
+            stats.skipped.append((path, exc.strerror or str(exc)))
+        return None
+    return h.hexdigest()
+
+
+def _refine(groups: Iterable[list[Path]], key: Callable[[Path], str | None]) -> list[list[Path]]:
+    out: list[list[Path]] = []
+    for group in groups:
+        buckets: dict[str, list[Path]] = defaultdict(list)
+        for p in group:
+            k = key(p)
+            if k is not None:
+                buckets[k].append(p)
+        out.extend(b for b in buckets.values() if len(b) > 1)
+    return out
+
+
+def find_duplicates(files: Iterable[tuple[Path, int]], stats: ScanStats | None = None) -> list[DuplicateGroup]:
+    by_size: dict[int, list[Path]] = defaultdict(list)
+    for path, size in files:
+        by_size[size].append(path)
+
+    result: list[DuplicateGroup] = []
+    for size, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        candidates = [paths]
+        if size > HEAD_BYTES:
+            candidates = _refine(candidates, lambda p: _hash(p, HEAD_BYTES, stats))
+        digests: dict[Path, str] = {}
+
+        def full(p: Path) -> str | None:
+            d = _hash(p, None, stats)
+            if d:
+                digests[p] = d
+            return d
+
+        for group in _refine(candidates, full):
+            result.append(DuplicateGroup(size, digests[group[0]], tuple(sorted(group))))
+    result.sort(key=lambda g: (-g.wasted, str(g.paths[0])))
+    return result
