@@ -30,6 +30,23 @@ Files are narrowed down in three passes; each pass only looks at files that surv
 The summary line shows how many bytes were actually hashed, which is usually a small fraction of
 the total.
 
+### Parallel hashing and a digest cache
+
+Hashing runs on a thread pool (`-j/--jobs`, default: CPU count up to 8); `hashlib` releases the
+GIL while it works, so this pays off on SSDs and network shares. With `--cache FILE`, full digests
+are stored in a small SQLite file keyed by path, size and modification time, and the next scan of
+the same folders only re-reads files that changed:
+
+```text
+$ dupfind data --cache ~/.cache/dupfind.sqlite      # first run
+50 duplicate group(s), 200.0 MiB reclaimable; scanned 150 files, hashed 300.6 MiB, 0 cached
+$ dupfind data --cache ~/.cache/dupfind.sqlite      # second run
+50 duplicate group(s), 200.0 MiB reclaimable; scanned 150 files, hashed 600.0 KiB, 150 cached
+```
+
+A cached digest is only trusted while the file's size and mtime are unchanged, and the cheap
+4 KiB head pass still runs on every scan.
+
 It also handles the details that make naive scripts wrong:
 
 - **Hard links** and overlapping roots are counted once (dedup by device + inode)
@@ -44,9 +61,10 @@ dupfind                         # current directory
 dupfind ~/Downloads ~/Desktop   # several roots at once
 dupfind . --min-size 1M         # sizes: 10k, 1.5M, 2G
 dupfind . --json | jq '.wasted_bytes'
+dupfind /mnt/nas -j 16 --cache nas.sqlite   # slow disk: more threads, reuse digests
 ```
 
-Exit codes: `0` no duplicates, `1` duplicates found, `2` bad path.
+Exit codes: `0` no duplicates, `1` duplicates found, `2` bad path, option or cache file.
 
 ## Development
 
