@@ -6,9 +6,9 @@ import fnmatch
 import hashlib
 import os
 from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
 
 CHUNK = 1 << 16
 HEAD_BYTES = 4096
@@ -101,7 +101,9 @@ def _refine(groups: Iterable[list[Path]], key: Callable[[Path], str | None]) -> 
     return out
 
 
-def find_duplicates(files: Iterable[tuple[Path, int]], stats: ScanStats | None = None) -> list[DuplicateGroup]:
+def find_duplicates(
+    files: Iterable[tuple[Path, int]], stats: ScanStats | None = None
+) -> list[DuplicateGroup]:
     by_size: dict[int, list[Path]] = defaultdict(list)
     for path, size in files:
         by_size[size].append(path)
@@ -118,7 +120,7 @@ def find_duplicates(files: Iterable[tuple[Path, int]], stats: ScanStats | None =
         def full(p: Path) -> str | None:
             d = _hash(p, None, stats)
             if d:
-                digests[p] = d
+                digests[p] = d  # noqa: B023 - used before the loop moves on
             return d
 
         for group in _refine(candidates, full):

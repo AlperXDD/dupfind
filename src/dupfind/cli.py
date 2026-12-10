@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence, TextIO
+from typing import TextIO
 
 from . import __version__
 from .scan import ScanStats, find_duplicates, iter_files
@@ -36,7 +37,9 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     out = out or sys.stdout
     p = argparse.ArgumentParser(prog="dupfind", description="Find duplicate files by content (read-only).")
     p.add_argument("paths", nargs="*", default=["."])
-    p.add_argument("--min-size", type=parse_size, default=1, help="ignore smaller files, e.g. 10k, 1M (default: 1)")
+    p.add_argument(
+        "--min-size", type=parse_size, default=1, help="ignore smaller files, e.g. 10k, 1M (default: 1)"
+    )
     p.add_argument("-x", "--exclude", action="append", default=[], help="glob for names to skip (repeatable)")
     p.add_argument("-L", "--follow-links", action="store_true")
     p.add_argument("--json", action="store_true", help="machine-readable output")
