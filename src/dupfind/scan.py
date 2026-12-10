@@ -5,10 +5,14 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
+import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .cache import DigestCache
 
 CHUNK = 1 << 16
 HEAD_BYTES = 4096
@@ -19,6 +23,15 @@ class ScanStats:
     files_seen: int = 0
     bytes_hashed: int = 0
     skipped: list[tuple[Path, str]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def add_hashed(self, n: int) -> None:
+        with self._lock:
+            self.bytes_hashed += n
+
+    def skip(self, path: Path, reason: str) -> None:
+        with self._lock:
+            self.skipped.append((path, reason))
 
 
 @dataclass(frozen=True)
@@ -54,7 +67,7 @@ def iter_files(
                     st = path.stat() if follow_links else path.lstat()
                 except OSError as exc:
                     if stats:
-                        stats.skipped.append((path, exc.strerror or str(exc)))
+                        stats.skip(path, exc.strerror or str(exc))
                     continue
                 if not path.is_file() or (path.is_symlink() and not follow_links):
                     continue
@@ -79,51 +92,83 @@ def _hash(path: Path, limit: int | None, stats: ScanStats | None) -> str | None:
                     break
                 h.update(chunk)
                 if stats:
-                    stats.bytes_hashed += len(chunk)
+                    stats.add_hashed(len(chunk))
                 if remaining is not None:
                     remaining -= len(chunk)
     except OSError as exc:
         if stats:
-            stats.skipped.append((path, exc.strerror or str(exc)))
+            stats.skip(path, exc.strerror or str(exc))
         return None
     return h.hexdigest()
 
 
-def _refine(groups: Iterable[list[Path]], key: Callable[[Path], str | None]) -> list[list[Path]]:
+def _refine(
+    groups: Iterable[list[Path]], key: Callable[[Path], str | None], pool: ThreadPoolExecutor | None
+) -> list[list[Path]]:
     out: list[list[Path]] = []
     for group in groups:
+        keys = pool.map(key, group) if pool else map(key, group)
         buckets: dict[str, list[Path]] = defaultdict(list)
-        for p in group:
-            k = key(p)
+        for p, k in zip(group, keys):
             if k is not None:
                 buckets[k].append(p)
         out.extend(b for b in buckets.values() if len(b) > 1)
     return out
 
 
+def _full_digest(path: Path, stats: ScanStats | None, cache: DigestCache | None) -> str | None:
+    if cache is None:
+        return _hash(path, None, stats)
+    try:
+        st = path.stat()
+    except OSError as exc:
+        if stats:
+            stats.skip(path, exc.strerror or str(exc))
+        return None
+    digest = cache.get(path, st.st_size, st.st_mtime_ns)
+    if digest is None:
+        digest = _hash(path, None, stats)
+        if digest is not None:
+            cache.put(path, st.st_size, st.st_mtime_ns, digest)
+    return digest
+
+
 def find_duplicates(
-    files: Iterable[tuple[Path, int]], stats: ScanStats | None = None
+    files: Iterable[tuple[Path, int]],
+    stats: ScanStats | None = None,
+    *,
+    jobs: int = 1,
+    cache: DigestCache | None = None,
 ) -> list[DuplicateGroup]:
+    """Group files by identical content.
+
+    `jobs` > 1 hashes files in a thread pool (hashlib releases the GIL on large reads, so this
+    helps on SSDs and network drives). `cache` reuses full digests from earlier scans."""
     by_size: dict[int, list[Path]] = defaultdict(list)
     for path, size in files:
         by_size[size].append(path)
 
-    result: list[DuplicateGroup] = []
-    for size, paths in by_size.items():
-        if len(paths) < 2:
-            continue
-        candidates = [paths]
-        if size > HEAD_BYTES:
-            candidates = _refine(candidates, lambda p: _hash(p, HEAD_BYTES, stats))
-        digests: dict[Path, str] = {}
+    pool = ThreadPoolExecutor(max_workers=jobs) if jobs > 1 else None
+    try:
+        result: list[DuplicateGroup] = []
+        for size, paths in by_size.items():
+            if len(paths) < 2:
+                continue
+            candidates = [paths]
+            if size > HEAD_BYTES:
+                candidates = _refine(candidates, lambda p: _hash(p, HEAD_BYTES, stats), pool)
+            digests: dict[Path, str] = {}
 
-        def full(p: Path) -> str | None:
-            d = _hash(p, None, stats)
-            if d:
-                digests[p] = d  # noqa: B023 - used before the loop moves on
-            return d
+            def full(p: Path) -> str | None:
+                d = _full_digest(p, stats, cache)
+                if d:
+                    digests[p] = d  # noqa: B023 - used before the loop moves on
+                return d
 
-        for group in _refine(candidates, full):
-            result.append(DuplicateGroup(size, digests[group[0]], tuple(sorted(group))))
+            for group in _refine(candidates, full, pool):
+                result.append(DuplicateGroup(size, digests[group[0]], tuple(sorted(group))))
+    finally:
+        if pool:
+            pool.shutdown()
     result.sort(key=lambda g: (-g.wasted, str(g.paths[0])))
     return result
