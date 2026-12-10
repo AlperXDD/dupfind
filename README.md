@@ -1,5 +1,11 @@
 # dupfind
 
+[![CI](https://github.com/AlperXDD/dupfind/actions/workflows/ci.yml/badge.svg)](https://github.com/AlperXDD/dupfind/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![Dependencies](https://img.shields.io/badge/dependencies-0-success)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
 Find duplicate files by content — fast, because it avoids reading most of your data.
 Read-only by design: it reports duplicates and never deletes anything.
 
