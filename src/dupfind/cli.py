@@ -1,0 +1,94 @@
+"""dupfind command line. Read-only: it reports, it never deletes."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Sequence, TextIO
+
+from . import __version__
+from .scan import ScanStats, find_duplicates, iter_files
+
+_UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
+
+
+def human(n: float) -> str:
+    for unit in _UNITS:
+        if n < 1024 or unit == _UNITS[-1]:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} B"  # pragma: no cover
+
+
+def parse_size(text: str) -> int:
+    text = text.strip().upper().removesuffix("B").removesuffix("I")
+    mult = {"K": 1024, "M": 1024**2, "G": 1024**3}.get(text[-1:], 1)
+    number = text[:-1] if text[-1:] in "KMG" else text
+    try:
+        return int(float(number) * mult)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid size {text!r}") from None
+
+
+def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
+    out = out or sys.stdout
+    p = argparse.ArgumentParser(prog="dupfind", description="Find duplicate files by content (read-only).")
+    p.add_argument("paths", nargs="*", default=["."])
+    p.add_argument("--min-size", type=parse_size, default=1, help="ignore smaller files, e.g. 10k, 1M (default: 1)")
+    p.add_argument("-x", "--exclude", action="append", default=[], help="glob for names to skip (repeatable)")
+    p.add_argument("-L", "--follow-links", action="store_true")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    args = p.parse_args(argv)
+
+    roots = [Path(x) for x in args.paths]
+    missing = [r for r in roots if not r.exists()]
+    if missing:
+        print(f"dupfind: no such path: {missing[0]}", file=sys.stderr)
+        return 2
+
+    stats = ScanStats()
+    files = iter_files(
+        roots,
+        min_size=args.min_size,
+        exclude=[".git", *args.exclude],
+        follow_links=args.follow_links,
+        stats=stats,
+    )
+    groups = find_duplicates(files, stats)
+    wasted = sum(g.wasted for g in groups)
+
+    if args.json:
+        json.dump(
+            {
+                "groups": [
+                    {"size": g.size, "digest": g.digest, "paths": [str(p) for p in g.paths]} for g in groups
+                ],
+                "wasted_bytes": wasted,
+                "files_scanned": stats.files_seen,
+                "bytes_hashed": stats.bytes_hashed,
+            },
+            out,
+            indent=2,
+        )
+        out.write("\n")
+    else:
+        for g in groups:
+            print(f"{human(g.size)} x {len(g.paths)}  ({human(g.wasted)} reclaimable)", file=out)
+            for path in g.paths:
+                print(f"  {path}", file=out)
+            print(file=out)
+        print(
+            f"{len(groups)} duplicate group(s), {human(wasted)} reclaimable; "
+            f"scanned {stats.files_seen} files, hashed {human(stats.bytes_hashed)}",
+            file=out,
+        )
+    for path, reason in stats.skipped:
+        print(f"dupfind: skipped {path}: {reason}", file=sys.stderr)
+    return 1 if groups else 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
