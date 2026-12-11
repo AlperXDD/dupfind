@@ -60,6 +60,7 @@ It also handles the details that make naive scripts wrong:
 dupfind                         # current directory
 dupfind ~/Downloads ~/Desktop   # several roots at once
 dupfind . --min-size 1M         # sizes: 10k, 1.5M, 2G
+dupfind . -x '*.tmp' -x 'build/*'   # skip by name, or by path when the glob has a '/'
 dupfind . --json | jq '.wasted_bytes'
 dupfind /mnt/nas -j 16 --cache nas.sqlite   # slow disk: more threads, reuse digests
 ```
@@ -87,6 +88,26 @@ reclaimed 7.8 MiB
 ```
 
 `--keep` picks the survivor: `first` (by path, default), `oldest`, `newest` or `shortest` path.
+`--prefer DIR` (repeatable) goes first: when a group has a copy inside that folder, that copy is
+kept and `--keep` only chooses among those. That is the usual "my Photos folder is the
+original, clean up Downloads" case:
+
+```text
+$ dupfind . -x 'build/*' --delete --prefer Photos
+5.0 KiB x 2  (5.0 KiB reclaimable)
+  Downloads/IMG_0001.jpg
+  Photos/2024/sunset.jpg
+
+1.2 KiB x 2  (1.2 KiB reclaimable)
+  Downloads/report (1).pdf
+  Downloads/report.pdf
+
+2 duplicate group(s), 6.2 KiB reclaimable; scanned 4 files, hashed 20.3 KiB
+would delete Downloads/IMG_0001.jpg  (kept Photos/2024/sunset.jpg)
+would delete Downloads/report.pdf  (kept Downloads/report (1).pdf)
+dry run: 6.2 KiB would be reclaimed; add --apply to do it
+```
+
 Links are swapped in atomically (a temporary link, then a rename), so a duplicate is never
 missing even if the process is interrupted. Hard links need both paths on the same drive;
 files that can't be linked are reported and left as they are.

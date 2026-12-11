@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-12
+
+### Added
+- `--prefer DIR` (repeatable, also `prefer=` in `choose_keeper`/`apply`): keep the copy inside
+  that folder, so `--delete --prefer Photos` cleans Downloads instead of the photo library.
+
+### Fixed
+- `-x 'build/*'` or `-x photos/raw` silently excluded nothing, because patterns were only
+  matched against bare names. A pattern with `/` (or `\`) now matches the path, relative to
+  the scanned root or as given.
+- `--keep oldest/newest` crashed with a traceback if a file vanished after the scan.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
