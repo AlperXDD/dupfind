@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .cache import DigestCache
 
@@ -198,3 +199,32 @@ def find_duplicates(
             pool.shutdown()
     result.sort(key=lambda g: (-g.wasted, str(g.paths[0])))
     return result
+
+
+def missing_from(
+    target: Path,
+    roots: Iterable[Path],
+    *,
+    stats: ScanStats | None = None,
+    jobs: int = 1,
+    cache: DigestCache | None = None,
+    **walk_options: Any,
+) -> list[Path]:
+    """Files under `roots` with no identical copy anywhere under `target`.
+
+    "Which photos on the phone aren't in the backup yet?" Only files whose size matches some
+    other file are hashed, so a big backup costs little. A hard link into `target` counts as a
+    copy (the target is walked first, so the link is recognised as a file already seen).
+    """
+    target_dir = Path(target).resolve()
+
+    def inside(path: Path) -> bool:
+        resolved = path.resolve()
+        return resolved == target_dir or target_dir in resolved.parents
+
+    files = list(iter_files([target, *roots], stats=stats, **walk_options))
+    covered: set[Path] = set()
+    for group in find_duplicates(files, stats, jobs=jobs, cache=cache):
+        if any(inside(p) for p in group.paths):
+            covered.update(group.paths)
+    return sorted(p for p, _ in files if p not in covered and not inside(p))
