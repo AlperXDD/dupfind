@@ -13,7 +13,7 @@ from typing import TextIO
 from . import __version__
 from .actions import KEEP_RULES, apply
 from .cache import DigestCache
-from .scan import ScanStats, find_duplicates, iter_files
+from .scan import ScanStats, find_duplicates, iter_files, missing_from
 
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
 
@@ -31,9 +31,12 @@ def parse_size(text: str) -> int:
     mult = {"K": 1024, "M": 1024**2, "G": 1024**3}.get(text[-1:], 1)
     number = text[:-1] if text[-1:] in "KMG" else text
     try:
-        return int(float(number) * mult)
-    except ValueError:
+        size = int(float(number) * mult)
+    except (ValueError, OverflowError):  # "abc", "nan", "inf"
         raise argparse.ArgumentTypeError(f"invalid size {text!r}") from None
+    if size < 0:
+        raise argparse.ArgumentTypeError(f"size can't be negative: {text!r}")
+    return size
 
 
 def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
@@ -60,6 +63,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         help="files to hash in parallel (default: CPU count, max 8)",
     )
     p.add_argument("--cache", metavar="FILE", help="SQLite file to reuse digests between runs")
+    p.add_argument(
+        "--not-in",
+        metavar="DIR",
+        type=Path,
+        help="instead of duplicates, list files with no identical copy under DIR (e.g. not backed up)",
+    )
     act = p.add_mutually_exclusive_group()
     act.add_argument(
         "--hardlink", action="store_true", help="replace copies with hard links to the kept file"
@@ -83,7 +92,9 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     args = p.parse_args(argv)
 
     roots = [Path(x) for x in args.paths]
-    missing = [r for r in roots if not r.exists()]
+    if args.not_in is not None and (args.hardlink or args.delete):
+        p.error("--not-in only lists files; it can't be combined with --hardlink or --delete")
+    missing = [r for r in roots + ([args.not_in] if args.not_in is not None else []) if not r.exists()]
     if missing:
         print(f"dupfind: no such path: {missing[0]}", file=sys.stderr)
         return 2
@@ -104,6 +115,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     except Exception as exc:  # sqlite3.Error or OSError, with a readable message
         print(f"dupfind: cannot open cache {args.cache}: {exc}", file=sys.stderr)
         return 2
+    if args.not_in is not None:
+        try:
+            return _not_in(args, roots, stats, cache, out)
+        finally:
+            if cache:
+                cache.close()
     try:
         groups = find_duplicates(files, stats, jobs=args.jobs, cache=cache)
     finally:
@@ -143,6 +160,32 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     if args.hardlink or args.delete:
         return _act(groups, "link" if args.hardlink else "delete", args, out)
     return 1 if groups else 0
+
+
+def _not_in(args, roots: list[Path], stats: ScanStats, cache, out: TextIO) -> int:
+    lonely = missing_from(
+        args.not_in,
+        roots,
+        stats=stats,
+        jobs=args.jobs,
+        cache=cache,
+        min_size=args.min_size,
+        exclude=[".git", *args.exclude],
+        follow_links=args.follow_links,
+    )
+    if args.json:
+        json.dump({"not_in": str(args.not_in), "paths": [str(p) for p in lonely]}, out, indent=2)
+        out.write("\n")
+    else:
+        for path in lonely:
+            print(path, file=out)
+        print(
+            f"{len(lonely)} file(s) with no copy in {args.not_in}; hashed {human(stats.bytes_hashed)}",
+            file=out,
+        )
+    for path, reason in stats.skipped:
+        print(f"dupfind: skipped {path}: {reason}", file=sys.stderr)
+    return 1 if lonely else 0
 
 
 def _act(groups, action: str, args, out: TextIO) -> int:
