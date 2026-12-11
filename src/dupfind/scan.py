@@ -45,6 +45,32 @@ class DuplicateGroup:
         return self.size * (len(self.paths) - 1)
 
 
+def _excluded(path: Path, root: Path | str, patterns: list[str]) -> bool:
+    r"""A pattern without '/' matches the name (``*.tmp``, ``node_modules``); one with '/'
+    matches the path, relative to the scanned root or as given (``build/*``, ``photos/raw``).
+
+    >>> _excluded(Path("src/build/out/a.o"), "src", ["build/*"])
+    True
+    >>> _excluded(Path("src/lib/build.py"), "src", ["build/*"])
+    False
+    >>> _excluded(Path("src/cache"), "src", ["src/cache"])
+    True
+    """
+    name = path.name
+    full = path.as_posix()
+    try:
+        rel = path.relative_to(root).as_posix()
+    except ValueError:
+        rel = full
+    for p in patterns:
+        if "/" in p:
+            if fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(full, p):
+                return True
+        elif fnmatch.fnmatch(name, p):
+            return True
+    return False
+
+
 def iter_files(
     roots: Iterable[Path],
     *,
@@ -54,15 +80,15 @@ def iter_files(
     stats: ScanStats | None = None,
 ) -> Iterator[tuple[Path, int]]:
     """Yield (path, size) for regular files, de-duplicating hard links / repeated roots."""
-    patterns = list(exclude)
+    patterns = [p.replace("\\", "/").rstrip("/") for p in exclude]
     seen_inodes: set[tuple[int, int]] = set()
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_links):
-            dirnames[:] = sorted(d for d in dirnames if not any(fnmatch.fnmatch(d, p) for p in patterns))
+            dirnames[:] = sorted(d for d in dirnames if not _excluded(Path(dirpath, d), root, patterns))
             for name in sorted(filenames):
-                if any(fnmatch.fnmatch(name, p) for p in patterns):
-                    continue
                 path = Path(dirpath, name)
+                if _excluded(path, root, patterns):
+                    continue
                 try:
                     st = path.stat() if follow_links else path.lstat()
                 except OSError as exc:

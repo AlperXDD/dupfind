@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dupfind"
-version = "0.3.0"
+version = "0.4.0"
 description = "Find duplicate files by content, reading as little data as possible."
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,7 +22,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-testpaths = ["tests"]
+testpaths = ["tests", "src"]
+addopts = "--doctest-modules"
 
 [tool.ruff]
 line-length = 110
