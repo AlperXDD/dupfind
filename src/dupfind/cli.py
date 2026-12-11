@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from .actions import KEEP_RULES, apply
 from .cache import DigestCache
 from .scan import ScanStats, find_duplicates, iter_files
 
@@ -53,6 +54,17 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         help="files to hash in parallel (default: CPU count, max 8)",
     )
     p.add_argument("--cache", metavar="FILE", help="SQLite file to reuse digests between runs")
+    act = p.add_mutually_exclusive_group()
+    act.add_argument(
+        "--hardlink", action="store_true", help="replace copies with hard links to the kept file"
+    )
+    act.add_argument("--delete", action="store_true", help="delete copies, keeping one file per group")
+    p.add_argument("--keep", choices=KEEP_RULES, default="first", help="which copy to keep (default: first)")
+    p.add_argument(
+        "--apply",
+        action="store_true",
+        help="really change files; without it --hardlink/--delete only preview",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = p.parse_args(argv)
 
@@ -114,7 +126,31 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         )
     for path, reason in stats.skipped:
         print(f"dupfind: skipped {path}: {reason}", file=sys.stderr)
+    if args.hardlink or args.delete:
+        return _act(groups, "link" if args.hardlink else "delete", args, out)
     return 1 if groups else 0
+
+
+def _act(groups, action: str, args, out: TextIO) -> int:
+    outcomes = apply(groups, action, args.keep, dry_run=not args.apply)
+    verb = {"link": ("would link", "linked"), "delete": ("would delete", "deleted")}[action]
+    reclaimed = 0
+    failed = 0
+    for o in outcomes:
+        if o.error:
+            failed += 1
+            print(f"dupfind: left {o.path}: {o.error}", file=sys.stderr)
+            continue
+        reclaimed += o.size
+        arrow = f" -> {o.kept}" if action == "link" else f"  (kept {o.kept})"
+        print(f"{verb[1] if o.done else verb[0]} {o.path}{arrow}", file=out)
+    if args.apply:
+        print(
+            f"reclaimed {human(reclaimed)}" + (f", {failed} file(s) left alone" if failed else ""), file=out
+        )
+    else:
+        print(f"dry run: {human(reclaimed)} would be reclaimed; add --apply to do it", file=out)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":  # pragma: no cover
