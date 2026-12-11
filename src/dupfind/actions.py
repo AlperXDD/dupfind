@@ -27,17 +27,40 @@ class Outcome:
     size: int = 0
 
 
-def choose_keeper(group: DuplicateGroup, keep: str = "first") -> Path:
-    """Which copy survives: first by path, oldest/newest by mtime, or the shortest path."""
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        path.resolve().relative_to(folder.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _mtime(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def choose_keeper(group: DuplicateGroup, keep: str = "first", prefer: Iterable[Path] = ()) -> Path:
+    """Which copy survives: first by path, oldest/newest by mtime, or the shortest path.
+
+    Copies inside a `prefer` folder win over all others; `keep` then picks among them, so
+    ``prefer=[Path("Photos")]`` keeps the copy in Photos and lets the one in Downloads go.
+    """
+    if keep not in KEEP_RULES:
+        raise ValueError(f"keep must be one of {', '.join(KEEP_RULES)}")
+    folders = [Path(f) for f in prefer]
+    paths = [p for p in group.paths if any(_inside(p, f) for f in folders)] or list(group.paths)
     if keep == "first":
-        return group.paths[0]
+        return paths[0]
     if keep == "shortest":
-        return min(group.paths, key=lambda p: (len(str(p)), str(p)))
-    if keep in ("oldest", "newest"):
-        # paths are sorted, and min/max return the first of equal items: ties go to the first path
-        pick = min if keep == "oldest" else max
-        return pick(group.paths, key=lambda p: p.stat().st_mtime_ns)
-    raise ValueError(f"keep must be one of {', '.join(KEEP_RULES)}")
+        return min(paths, key=lambda p: (len(str(p)), str(p)))
+    # paths are sorted, and min/max return the first of equal items: ties go to the first path.
+    # A file that vanished since the scan can't be the keeper.
+    dated = [(m, p) for p in paths if (m := _mtime(p)) is not None] or [(0, p) for p in paths]
+    pick = min if keep == "oldest" else max
+    return pick(dated, key=lambda mp: mp[0])[1]
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -61,7 +84,12 @@ def _link(dup: Path, keeper: Path) -> None:
 
 
 def apply(
-    groups: Iterable[DuplicateGroup], action: str, keep: str = "first", *, dry_run: bool = True
+    groups: Iterable[DuplicateGroup],
+    action: str,
+    keep: str = "first",
+    *,
+    dry_run: bool = True,
+    prefer: Iterable[Path] = (),
 ) -> list[Outcome]:
     """Replace (``"link"``) or remove (``"delete"``) every copy except the keeper.
 
@@ -70,8 +98,9 @@ def apply(
     if action not in ("link", "delete"):
         raise ValueError("action must be 'link' or 'delete'")
     outcomes: list[Outcome] = []
+    folders = list(prefer)
     for group in groups:
-        keeper = choose_keeper(group, keep)
+        keeper = choose_keeper(group, keep, folders)
         for dup in group.paths:
             if dup == keeper:
                 continue
