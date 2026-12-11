@@ -3,4 +3,4 @@
 from .scan import DuplicateGroup, ScanStats, find_duplicates, iter_files
 
 __all__ = ["DuplicateGroup", "ScanStats", "find_duplicates", "iter_files"]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

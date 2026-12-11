@@ -112,6 +112,24 @@ Links are swapped in atomically (a temporary link, then a rename), so a duplicat
 missing even if the process is interrupted. Hard links need both paths on the same drive;
 files that can't be linked are reported and left as they are.
 
+## What isn't backed up yet? `--not-in`
+
+The reverse question: which files have **no** copy in another folder? `--not-in DIR` lists
+files under the given paths with no identical copy anywhere under `DIR`, whatever their names
+or folder layout there. Exit code `1` means something is missing, `0` that every file is safe:
+
+```text
+$ dupfind phone --not-in backup
+phone\DCIM\IMG_0003.jpg
+phone\DCIM\VID_0004.mp4
+2 file(s) with no copy in backup; hashed 199.7 KiB
+```
+
+Only files whose size matches another file are hashed (`IMG_0003.jpg` has a size nothing in the
+backup has, so it is listed without reading it), which keeps a check against a large backup
+cheap. A hard link into `DIR` counts as a copy, and `DIR` may sit inside a scanned folder.
+`--json` gives `{"not_in": ..., "paths": [...]}`; in Python, `missing_from(target, roots)`.
+
 ## Development
 
 ```bash

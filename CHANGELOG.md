@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+### Added
+- `--not-in DIR`: list files with no identical copy under `DIR` ("what isn't backed up yet?"),
+  regardless of names or layout. Files with a size nothing else has are never read; hard links
+  into `DIR` count as copies. Exit code 1 when something is missing. Also `missing_from()`.
+
+### Fixed
+- `--min-size inf` crashed with a traceback, and negative sizes were accepted.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
