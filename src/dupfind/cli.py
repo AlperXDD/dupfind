@@ -43,7 +43,13 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     p.add_argument(
         "--min-size", type=parse_size, default=1, help="ignore smaller files, e.g. 10k, 1M (default: 1)"
     )
-    p.add_argument("-x", "--exclude", action="append", default=[], help="glob for names to skip (repeatable)")
+    p.add_argument(
+        "-x",
+        "--exclude",
+        action="append",
+        default=[],
+        help="skip names matching a glob, or paths if it has a '/': '*.tmp', 'build/*' (repeatable)",
+    )
     p.add_argument("-L", "--follow-links", action="store_true")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument(
@@ -60,6 +66,14 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     )
     act.add_argument("--delete", action="store_true", help="delete copies, keeping one file per group")
     p.add_argument("--keep", choices=KEEP_RULES, default="first", help="which copy to keep (default: first)")
+    p.add_argument(
+        "--prefer",
+        metavar="DIR",
+        action="append",
+        default=[],
+        type=Path,
+        help="keep the copy inside this folder when there is one; --keep picks among them (repeatable)",
+    )
     p.add_argument(
         "--apply",
         action="store_true",
@@ -132,7 +146,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
 
 
 def _act(groups, action: str, args, out: TextIO) -> int:
-    outcomes = apply(groups, action, args.keep, dry_run=not args.apply)
+    outcomes = apply(groups, action, args.keep, dry_run=not args.apply, prefer=args.prefer)
     verb = {"link": ("would link", "linked"), "delete": ("would delete", "deleted")}[action]
     reclaimed = 0
     failed = 0
