@@ -66,6 +66,31 @@ dupfind /mnt/nas -j 16 --cache nas.sqlite   # slow disk: more threads, reuse dig
 
 Exit codes: `0` no duplicates, `1` duplicates found, `2` bad path, option or cache file.
 
+## Reclaiming the space
+
+`--hardlink` replaces every copy with a hard link to one kept file (all paths keep working, the
+data is stored once); `--delete` removes the copies. Both only **preview** until you add
+`--apply`, and every file is compared byte for byte with the kept copy right before it is
+touched, so anything that changed after the scan is left alone:
+
+```text
+$ dupfind --hardlink --keep shortest
+would link backup\2024\IMG_0042 (1).jpg -> backup\IMG_0042.jpg
+would link photos\IMG_0042.jpg -> backup\IMG_0042.jpg
+would link photos\clip.mp4 -> backup\clip.mp4
+dry run: 7.8 MiB would be reclaimed; add --apply to do it
+$ dupfind --hardlink --keep shortest --apply
+linked backup\2024\IMG_0042 (1).jpg -> backup\IMG_0042.jpg
+linked photos\IMG_0042.jpg -> backup\IMG_0042.jpg
+linked photos\clip.mp4 -> backup\clip.mp4
+reclaimed 7.8 MiB
+```
+
+`--keep` picks the survivor: `first` (by path, default), `oldest`, `newest` or `shortest` path.
+Links are swapped in atomically (a temporary link, then a rename), so a duplicate is never
+missing even if the process is interrupted. Hard links need both paths on the same drive;
+files that can't be linked are reported and left as they are.
+
 ## Development
 
 ```bash
